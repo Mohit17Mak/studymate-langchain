@@ -6,7 +6,6 @@ import {
   Clock3,
   Lightbulb,
   Menu,
-  MessageSquare,
   Plus,
   Send,
   Settings,
@@ -15,11 +14,13 @@ import {
   Trophy,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   analyzePrompt,
   createSession,
+  deleteSession,
+  evaluateChallenge,
   evaluatePrompt,
   getChallenge,
   getProfile,
@@ -419,13 +420,42 @@ function ChallengeCard({
   );
 }
 
-function EvaluationCard({ evaluation, profile, onNextChallenge }) {
+function formatChallengeContext(challenge) {
+  const parts = [
+    `Title: ${challenge.title}`,
+    `Objective: ${challenge.objective}`,
+    `Target skill: ${challenge.target_skill}`,
+    `Difficulty: ${challenge.difficulty}`,
+    `Scenario: ${challenge.scenario}`,
+    `Task: ${challenge.task}`,
+  ];
+
+  if (challenge.constraints?.length) {
+    parts.push(`Constraints:\n- ${challenge.constraints.join("\n- ")}`);
+  }
+
+  if (challenge.success_criteria?.length) {
+    parts.push(
+      `Success criteria:\n- ${challenge.success_criteria.join("\n- ")}`,
+    );
+  }
+
+  return parts.join("\n\n");
+}
+
+function EvaluationCard({
+  evaluation,
+  profile,
+  onNextChallenge,
+  titleLabel = "Challenge result",
+  actionLabel,
+}) {
   return (
     <div className="space-y-6">
       <div>
         <div className="mb-3 flex items-center gap-2 text-violet-500">
           <Sparkles size={18} />
-          <span className="text-sm font-medium">Challenge result</span>
+          <span className="text-sm font-medium">{titleLabel}</span>
         </div>
 
         <h2 className="text-2xl font-semibold tracking-tight">
@@ -514,9 +544,10 @@ function EvaluationCard({ evaluation, profile, onNextChallenge }) {
         className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-950 px-5 py-3.5 text-sm font-medium text-white transition hover:-translate-y-0.5 dark:bg-white dark:text-slate-950"
       >
         <Target size={16} />
-        {evaluation.ready_for_next_challenge
-          ? "Start next challenge"
-          : "Try another challenge"}
+        {actionLabel ||
+          (evaluation.ready_for_next_challenge
+            ? "Start next challenge"
+            : "Try another challenge")}
       </button>
     </div>
   );
@@ -669,6 +700,9 @@ function App() {
   const [message, setMessage] = useState("");
   const [lastAnalyzedPrompt, setLastAnalyzedPrompt] = useState("");
   const [analysis, setAnalysis] = useState(null);
+  const [revisedPrompt, setRevisedPrompt] = useState("");
+  const [revisionEvaluation, setRevisionEvaluation] = useState(null);
+  const [isEvaluatingRevision, setIsEvaluatingRevision] = useState(false);
 
   const [challenge, setChallenge] = useState(null);
   const [challengeAnswer, setChallengeAnswer] = useState("");
@@ -685,10 +719,32 @@ function App() {
   const textareaRef = useRef(null);
 
   useEffect(() => {
-    initializeSession();
+    let cancelled = false;
+
+    createSession()
+      .then((result) => {
+        if (!cancelled) {
+          setSessionId(result.session_id);
+          setProfile(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err.message || "Unable to connect to PromptForge.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsInitializing(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const initializeSession = async () => {
+  const initializeSession = useCallback(async () => {
     setIsInitializing(true);
     setError("");
 
@@ -701,7 +757,7 @@ function App() {
     } finally {
       setIsInitializing(false);
     }
-  };
+  }, []);
 
   const loadProfile = async () => {
     if (!sessionId) return;
@@ -715,7 +771,11 @@ function App() {
   };
 
   const startNewSession = async () => {
+    const previousSessionId = sessionId;
+
     setAnalysis(null);
+    setRevisedPrompt("");
+    setRevisionEvaluation(null);
     setChallenge(null);
     setEvaluation(null);
     setProfile(null);
@@ -723,6 +783,10 @@ function App() {
     setMessage("");
     setLastAnalyzedPrompt("");
     setError("");
+
+    if (previousSessionId) {
+      deleteSession(previousSessionId).catch(() => {});
+    }
 
     await initializeSession();
 
@@ -742,6 +806,8 @@ function App() {
 
     setError("");
     setAnalysis(null);
+    setRevisedPrompt("");
+    setRevisionEvaluation(null);
     setIsAnalyzing(true);
 
     try {
@@ -753,6 +819,36 @@ function App() {
       setError(err.message || "Prompt analysis failed.");
     } finally {
       setIsAnalyzing(false);
+    }
+  };
+
+  const handleEvaluateRevision = async () => {
+    const trimmedRevision = revisedPrompt.trim();
+
+    if (
+      !trimmedRevision ||
+      !lastAnalyzedPrompt ||
+      !sessionId ||
+      isEvaluatingRevision
+    ) {
+      return;
+    }
+
+    setError("");
+    setIsEvaluatingRevision(true);
+
+    try {
+      const result = await evaluatePrompt(
+        sessionId,
+        lastAnalyzedPrompt,
+        trimmedRevision,
+      );
+      setRevisionEvaluation(result.evaluation);
+      setProfile(result.profile);
+    } catch (err) {
+      setError(err.message || "Prompt evaluation failed.");
+    } finally {
+      setIsEvaluatingRevision(false);
     }
   };
 
@@ -806,9 +902,9 @@ function App() {
     setIsSubmittingChallenge(true);
 
     try {
-      const result = await evaluatePrompt(
+      const result = await evaluateChallenge(
         sessionId,
-        challenge.task,
+        formatChallengeContext(challenge),
         challengeAnswer,
       );
 
@@ -894,9 +990,76 @@ function App() {
             <AnalysisCard analysis={analysis} />
           </div>
 
+          {revisionEvaluation ? (
+            <div className="rounded-3xl border border-slate-200/70 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/[0.04] sm:p-8">
+              <EvaluationCard
+                evaluation={revisionEvaluation}
+                profile={profile}
+                titleLabel="Revision evaluation"
+                actionLabel="Practice a targeted challenge"
+                onNextChallenge={async () => {
+                  setActiveMode("challenge");
+                  await loadChallenge();
+                }}
+              />
+
+              <button
+                onClick={() => setRevisionEvaluation(null)}
+                className="mt-4 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium hover:bg-slate-50 dark:border-white/10 dark:hover:bg-white/5"
+              >
+                Revise again
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-3xl border border-slate-200/70 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/[0.04] sm:p-8">
+              <h3 className="text-sm font-semibold">
+                Revise your prompt using the hints above
+              </h3>
+              <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                Submit an improved version to measure your progress and update your skill profile.
+              </p>
+
+              <textarea
+                value={revisedPrompt}
+                onChange={(event) => setRevisedPrompt(event.target.value)}
+                disabled={isEvaluatingRevision}
+                placeholder="Write your improved prompt here..."
+                rows={5}
+                maxLength={10000}
+                className="mt-3 w-full resize-none rounded-2xl border border-slate-200 bg-white p-4 text-sm leading-6 outline-none transition focus:border-violet-400 focus:ring-4 focus:ring-violet-500/10 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+              />
+
+              <div className="mt-3 flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-400">
+                  {revisedPrompt.length}/10000
+                </span>
+
+                <button
+                  onClick={handleEvaluateRevision}
+                  disabled={!revisedPrompt.trim() || isEvaluatingRevision}
+                  className="flex items-center gap-2 rounded-xl bg-slate-950 px-5 py-2.5 text-sm font-medium text-white transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-slate-950"
+                >
+                  {isEvaluatingRevision ? (
+                    <>
+                      <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white dark:border-slate-950/20 dark:border-t-slate-950" />
+                      Evaluating...
+                    </>
+                  ) : (
+                    <>
+                      <Send size={15} />
+                      Evaluate revision
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
           <button
             onClick={() => {
               setAnalysis(null);
+              setRevisedPrompt("");
+              setRevisionEvaluation(null);
               setMessage("");
               requestAnimationFrame(() => {
                 textareaRef.current?.focus();

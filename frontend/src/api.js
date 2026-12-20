@@ -33,6 +33,12 @@ export async function createSession() {
   });
 }
 
+export async function deleteSession(sessionId) {
+  return request(`/sessions/${sessionId}`, {
+    method: "DELETE",
+  });
+}
+
 export async function analyzePrompt(sessionId, prompt) {
   return request("/analyze", {
     method: "POST",
@@ -63,6 +69,21 @@ export async function getChallenge(sessionId) {
     method: "POST",
     body: JSON.stringify({
       session_id: sessionId,
+    }),
+  });
+}
+
+export async function evaluateChallenge(
+  sessionId,
+  challengeContext,
+  learnerPrompt
+) {
+  return request("/challenge/evaluate", {
+    method: "POST",
+    body: JSON.stringify({
+      session_id: sessionId,
+      challenge_context: challengeContext,
+      learner_prompt: learnerPrompt,
     }),
   });
 }

@@ -200,31 +200,36 @@ class LearnerProfile:
             for skill, state in self.skills.items()
         }
 
-    def get_challenge_skill(self) -> str:
+    def _record_recent_challenge_skill(self, skill: str) -> None:
+        self.recent_challenge_skills.append(skill)
+        self.recent_challenge_skills = self.recent_challenge_skills[-5:]
+
+    def get_challenge_skill(self, record: bool = True) -> str:
         """
         Choose the next skill to practice.
 
-        If the learner has no evaluation history, start with clarity.
-        Otherwise prioritize weak skills while avoiding excessive repetition.
+        If the learner has no evaluation history, start with clarity
+        (unless clarity was just assigned). Otherwise prioritize weak
+        skills while avoiding excessive repetition.
         """
 
-        if self.total_evaluations == 0:
+        if self.total_evaluations == 0 and "clarity" not in self.recent_challenge_skills[-2:]:
+            if record:
+                self._record_recent_challenge_skill("clarity")
             return "clarity"
 
         weakest = self.get_weakest_skills(limit=len(SKILLS))
 
         for skill in weakest:
             if skill not in self.recent_challenge_skills[-2:]:
-                self.recent_challenge_skills.append(skill)
-                self.recent_challenge_skills = (
-                    self.recent_challenge_skills[-5:]
-                )
+                if record:
+                    self._record_recent_challenge_skill(skill)
                 return skill
 
         skill = weakest[0]
 
-        self.recent_challenge_skills.append(skill)
-        self.recent_challenge_skills = self.recent_challenge_skills[-5:]
+        if record:
+            self._record_recent_challenge_skill(skill)
 
         return skill
 
